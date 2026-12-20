@@ -1,0 +1,35 @@
+name: Simulator
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 6 * * *'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: T-practicum/shawarma-platform
+          ref: develop
+          token: ${{ secrets.PLATFORM_READ_TOKEN || github.token }}
+          path: platform
+          sparse-checkout: docs/operations/metrics.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - run: diff -u platform/docs/operations/metrics.md metrics.md
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm test && npm run build

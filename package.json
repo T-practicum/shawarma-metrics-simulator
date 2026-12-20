@@ -1,0 +1,23 @@
+{
+  "name": "shawarma-metrics-simulator",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "esbuild ui.jsx --bundle --outfile=public/app.js --jsx=automatic --minify && tailwindcss -i style.css -o public/app.css --minify",
+    "start": "npm run build && node server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "esbuild": "^0.28.2",
+    "lucide-react": "^1.94.0",
+    "playwright-core": "^1.66.1",
+    "prettier": "^3.10.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5"
+  }
+}
