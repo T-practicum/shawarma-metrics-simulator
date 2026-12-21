@@ -3,3 +3,5 @@ node_modules/
 .pending*
 public/app.*
 .DS_Store
+.accounts.json
+.accounts.json.*.tmp

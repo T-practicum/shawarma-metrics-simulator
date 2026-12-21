@@ -1,3 +1,4 @@
+import { useAccounts } from "./useAccounts.jsx";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -17,9 +18,17 @@ import { GlassButton } from "./glass/glass-button";
 import { GlassTabs } from "./glass/glass-tabs";
 import { Switch } from "./glass/controls/Switch";
 import { RangeSlider } from "./glass/controls/RangeSlider";
-import { defaults, groups, rate } from "./settings.mjs";
-const accents = ["#3266ee", "#8050db", "#e76a21", "#009881"];
-const icons = [SlidersHorizontal, Users, ChefHat, BriefcaseBusiness];
+import { Catalog, Accounts } from "./extras.jsx";
+import {
+  defaults,
+  groups,
+  rate,
+  duration,
+  reasons,
+  parseRun,
+} from "./settings.mjs";
+const accents = ["#3266ee", "#8050db", "#e76a21", "#009881", "#167598"];
+const icons = [SlidersHorizontal, Users, ChefHat, BriefcaseBusiness, Orbit];
 const labels = {
   idle: "Ожидание",
   checking: "Проверка",
@@ -34,7 +43,7 @@ const time = (t) =>
     .join(":");
 const preset = { ...defaults, profile: "wave", write: false };
 function Chart({ c, s }) {
-  const total = c.minutes * 60,
+  const total = Math.max(1, duration(c) || 0),
     max = Math.max(c.rps, ...(s.history || [])),
     x = (t) => (t * 600) / total,
     y = (n) => 152 - (n * 145) / max;
@@ -42,7 +51,7 @@ function Chart({ c, s }) {
     [i * 2.5, y(rate(c, (total * i) / 240))].join(","),
   ).join(" ");
   const actual = (s.history || [])
-    .map((v, i) => [x(i + 1), y(v)].join(","))
+    .map((v, i) => [x(s.elapsed - s.history.length + i + 1), y(v)].join(","))
     .join(" ");
   return (
     <div className="plot">
@@ -101,6 +110,7 @@ function RoleSettings({ index, config, busy, apply }) {
   const Icon = icons[index];
   function reset() {
     const keys = fields.map(([key]) => key);
+    if (index === 2) keys.push("reason");
     if (index === 0) keys.push("profile", "write");
     apply(Object.fromEntries(keys.map((key) => [key, preset[key]])));
   }
@@ -126,23 +136,58 @@ function RoleSettings({ index, config, busy, apply }) {
         </button>
       </div>
       <div inert={busy || undefined} className="controls">
-        {fields.map(([key, label, min, max, , unit]) => (
-          <div key={key} className="field">
-            <RangeSlider
-              size="sm"
-              theme="light"
-              color={accents[index]}
-              startIcon="none"
-              endIcon="none"
-              label={label + ", " + unit}
-              min={min}
-              max={max}
-              step={1}
-              value={config[key]}
-              onChange={(v) => apply({ [key]: v })}
-            />
+        {!index && (
+          <div className="duration">
+            {fields.slice(0, 2).map(([key, label, min, max]) => (
+              <label key={key}>
+                {label}
+                <input
+                  type="number"
+                  min={min}
+                  max={Math.floor(max)}
+                  value={config[key]}
+                  onChange={(e) =>
+                    apply({
+                      [key]: e.target.value === "" ? "" : +e.target.value,
+                    })
+                  }
+                />
+              </label>
+            ))}
           </div>
-        ))}
+        )}
+        {fields.slice(index ? 0 : 2).map(([key, label, min, max, , unit]) =>
+          ["wait", "cook"].includes(key) ? (
+            <label key={key}>
+              {label}, с
+              <input
+                type="number"
+                min={min}
+                max={max}
+                value={config[key]}
+                onChange={(e) =>
+                  apply({ [key]: e.target.value === "" ? "" : +e.target.value })
+                }
+              />
+            </label>
+          ) : (
+            <div key={key} className="field">
+              <RangeSlider
+                size="sm"
+                theme="light"
+                color={accents[index]}
+                startIcon="none"
+                endIcon="none"
+                label={label + ", " + unit}
+                min={min}
+                max={max}
+                step={1}
+                value={config[key]}
+                onChange={(v) => apply({ [key]: v })}
+              />
+            </div>
+          ),
+        )}
         {!index && (
           <>
             <GlassTabs
@@ -170,6 +215,26 @@ function RoleSettings({ index, config, busy, apply }) {
           </>
         )}
 
+        {index === 2 && (
+          <label>
+            Причина отмены
+            <select
+              value={config.reason}
+              onChange={(e) => apply({ reason: e.target.value })}
+            >
+              {Object.entries(reasons).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {index === 4 && (
+          <small>
+            0 потоков отключает фон. Общий предел RPS действует на все роли.
+          </small>
+        )}
         {index === 3 && (
           <p className="note">
             {config.managers === 0
@@ -186,6 +251,8 @@ function App() {
     [s, status] = useState({}),
     [err, error] = useState(""),
     [sending, send] = useState(false);
+  const storage = useAccounts(set);
+  const { accounts } = storage;
   const busy = s.busy || sending;
   const c = s.busy ? s.config || cfg : cfg;
   const change = (obj) => {
@@ -198,12 +265,16 @@ function App() {
     if (post) send(true);
     try {
       const res = await fetch(
-        "/" + name,
+        "/" + (name === "start" ? "run" : name),
         post
           ? {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(cfg),
+              body: JSON.stringify(
+                name === "start"
+                  ? { ...cfg, accounts: cfg.write ? accounts : undefined }
+                  : {},
+              ),
             }
           : {},
       );
@@ -228,6 +299,22 @@ function App() {
   }, []);
   const result = history || s.busy ? s : {};
   const report = result.config || c;
+  let problem = "";
+  try {
+    parseRun({
+      ...c,
+      accounts: Object.fromEntries(
+        Object.entries(accounts).map(([role, rows]) => [
+          role,
+          rows.map((row) =>
+            row.saved ? { ...row, password: "********" } : row,
+          ),
+        ]),
+      ),
+    });
+  } catch (e) {
+    problem = e.message;
+  }
   const pending = s.pending && !s.busy;
   return (
     <main data-enter="">
@@ -252,6 +339,8 @@ function App() {
         </span>
       </div>
       <div className="layout">
+        <Catalog busy={busy} change={change} />
+        <Accounts {...storage} c={c} busy={busy} />
         <div className="panel settings">
           {groups.map(([name], index) => (
             <RoleSettings
@@ -296,11 +385,11 @@ function App() {
               <h2>
                 <Timer size={20} />
                 {time(result.elapsed || 0)}{" "}
-                <small>/ {time(report.minutes * 60)}</small>
+                <small>/ {time(duration(report) || 0)}</small>
               </h2>
               <small>{(result.history || []).at(-1) || 0} RPS</small>
             </div>
-            <progress value={result.elapsed || 0} max={report.minutes * 60} />
+            <progress value={result.elapsed || 0} max={duration(report) || 0} />
             <small className="scope">
               {report.write
                 ? "Клиенты и персонал работают на точке [SIM]."
@@ -322,7 +411,10 @@ function App() {
                   material="tinted"
                   className="bg-[#2459df] text-white flex-1"
                   disabled={
-                    sending || !s.phase || (s.busy && s.phase !== "running")
+                    (!s.busy && (!!problem || (c.write && !storage.ready))) ||
+                    sending ||
+                    !s.phase ||
+                    (s.busy && s.phase !== "running")
                   }
                   onClick={() => {
                     if (
@@ -333,7 +425,7 @@ function App() {
                           s.target +
                           " для точки " +
                           s.place +
-                          "? После остановки записи будут удалены.",
+                          "? После остановки удалим временных клиентов и их заказы.",
                       )
                     )
                       return;
@@ -360,7 +452,8 @@ function App() {
               </GlassButton>
             </div>
             <small role="status">
-              {err ||
+              {(!busy && !pending && problem) ||
+                err ||
                 s.message ||
                 (pending
                   ? "Остались данные прогона. Повторите очистку."
@@ -376,6 +469,9 @@ function App() {
         </section>
       </div>
       <footer>
+        <span>
+          Фон <b>{result.background || 0}</b>
+        </span>
         <span>
           Регистрации <b>{result.clients || 0}</b>
         </span>

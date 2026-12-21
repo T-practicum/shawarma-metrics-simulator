@@ -1,6 +1,6 @@
 import { randomUUID, randomInt } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { rate } from "./settings.mjs";
+import { rate, duration } from "./settings.mjs";
 export function initial() {
   return {
     phase: "idle",
@@ -17,7 +17,14 @@ export function initial() {
     message: "",
   };
 }
-export async function simulate(s, c, env, guard, request = fetch) {
+export async function simulate(
+  s,
+  c,
+  env,
+  guard,
+  request = fetch,
+  accounts = {},
+) {
   const place = Number(env.PLACE_ID),
     item = Number(env.ITEM_ID),
     base = env.BASE_URL;
@@ -54,7 +61,8 @@ export async function simulate(s, c, env, guard, request = fetch) {
       expected,
       key,
       logout,
-      staff = false,
+      session,
+      cookie,
     } = {},
   ) {
     if (!logout) {
@@ -65,7 +73,7 @@ export async function simulate(s, c, env, guard, request = fetch) {
         (turn !== serving ||
           s.paused ||
           performance.now() < next ||
-          inflight >= 8)
+          inflight >= c.parallel)
       )
         await sleep(
           turn === serving
@@ -82,10 +90,10 @@ export async function simulate(s, c, env, guard, request = fetch) {
       "X-Auth-Request": "1",
       "User-Agent": "shawarma-simulator",
     };
-    if (token) headers.Authorization = "Bearer " + token;
+    if (token) headers.Authorization = "Bearer " + token.access_token;
     if (key) headers["Idempotency-Key"] = key;
     if (body) headers["Content-Type"] = "application/json";
-    if (logout) headers.Cookie = logout;
+    if (logout || cookie) headers.Cookie = logout || cookie;
     try {
       const res = await request(base + path, {
         method,
@@ -102,13 +110,13 @@ export async function simulate(s, c, env, guard, request = fetch) {
       }
       if (!res.ok || expected)
         throw Error(method + " " + path + " · HTTP " + res.status);
-      if (staff) {
+      if (session) {
         const cookie = res.headers.get("set-cookie")?.split(";")[0];
-        if (cookie) sessions.push(cookie);
+        if (cookie) session.cookie = cookie;
       }
       const result =
         text && res.headers.get("content-type")?.includes("json")
-          ? JSON.parse(text)
+          ? decode(text)
           : null;
       consecutive = 0;
       return result;
@@ -118,10 +126,46 @@ export async function simulate(s, c, env, guard, request = fetch) {
     } finally {
       inflight--;
       s.requests++;
+      if (times.length >= 500) times.shift();
       times.push(performance.now() - started);
     }
   }
-  const api = (path, opts) => http("/api/v1" + path, opts);
+
+  function decode(text) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw Error("Некорректный JSON от API");
+    }
+  }
+  async function authenticate(session, body) {
+    const data = await http(
+      "/api/v1" + session.path + (body ? "/login" : "/refresh"),
+      { method: "POST", body, session, cookie: session.cookie },
+    );
+    if (!data?.access_token) throw Error("Не получен токен сессии");
+    session.access_token = data.access_token;
+    session.refreshAt =
+      Date.now() + Math.max(1, (data.expires_in || 900) - 60) * 1000;
+    return session;
+  }
+  function login(path, body) {
+    const session = { path };
+    sessions.push(session);
+    return authenticate(session, body);
+  }
+  async function api(path, opts) {
+    const session = opts?.token;
+    if (session && Date.now() >= session.refreshAt) {
+      if (!session.cookie) throw Error("Нет cookie для продления сессии");
+      session.refreshing ??= authenticate(session).finally(() => {
+        session.refreshing = null;
+      });
+      await session.refreshing;
+    }
+    return http("/api/v1" + path, opts);
+  }
+
   const launch = (fn) =>
     workers.push(
       fn().catch((e) => {
@@ -131,30 +175,27 @@ export async function simulate(s, c, env, guard, request = fetch) {
         }
       }),
     );
-  async function staff(role) {
-    const login = await api("/business/auth/login", {
-      body: {
-        username: env[role + "_USER"],
-        password: env[role + "_PASSWORD"],
-      },
-      staff: true,
-    });
-    const token = login.access_token;
+  async function staff(role, account) {
+    const username = account?.login ?? env[role + "_USER"],
+      password = account?.password ?? env[role + "_PASSWORD"];
+    if (!username || !password)
+      throw Error("Укажите логин и пароль для " + role);
+    const token = await login("/business/auth", { username, password });
     const me = await api("/business/auth/me", { token });
     if (me.place_id !== place || me.role !== role)
       throw Error("Проверьте роль и точку сотрудника");
     return token;
   }
-  async function customer() {
-    const phone = "+7000" + String(randomInt(10000000)).padStart(7, "0"),
-      password = randomUUID();
+  async function customer(account) {
+    const phone =
+        account?.login ??
+        "+7000" + String(randomInt(10000000)).padStart(7, "0"),
+      password = account?.password ?? randomUUID();
     await api("/auth/register", {
       body: { phone, password, name: "SIM-" + run },
     });
     s.clients++;
-    const { access_token: token } = await api("/auth/login", {
-      body: { phone, password },
-    });
+    const token = await login("/auth", { phone, password });
     let previous;
     for (let i = 0; i < c.orders; i++) {
       if (i) {
@@ -194,7 +235,7 @@ export async function simulate(s, c, env, guard, request = fetch) {
         });
       await delay(c.wait);
       if (Math.random() * 100 < c.cancel) {
-        await patch("CANCELLED", { cancellation_reason: "CLIENT_CANCELLED" });
+        await patch("CANCELLED", { cancellation_reason: c.reason });
         finished.add(id);
         s.cancelled++;
         continue;
@@ -214,15 +255,27 @@ export async function simulate(s, c, env, guard, request = fetch) {
       await delay(c.poll);
     }
   }
+  async function reader({ login: phone, password }) {
+    const token = await login("/auth", { phone, password });
+    while (!ended) {
+      await api("/places/" + place + "/menu", { token });
+      await api("/cart", { token });
+      await api("/orders/active", { token });
+      await delay(c.poll);
+    }
+  }
   async function browse() {
     while (!ended) {
       const x = Math.random() * 100;
       if (x < c.errors / 2) await api("/cart", { expected: 401 });
       else if (x < c.errors)
         await api("/business/places/9223372036854775807", { expected: 404 });
-      else if (x < 22) await http("/");
-      else if (x < 60 || !place) await api("/business/places");
-      else await api("/places/" + place + "/menu");
+      else if (place && Math.random() * 100 < c.menuShare)
+        await api("/places/" + place + "/menu");
+      else if (Math.random() < 1 / 3) await http("/");
+      else await api("/business/places");
+      s.background = (s.background || 0) + 1;
+      if (c.gap) await delay(c.gap);
     }
   }
   let prev = performance.now();
@@ -232,12 +285,13 @@ export async function simulate(s, c, env, guard, request = fetch) {
     prev = now;
     if (Math.floor(clock / 1000) > s.elapsed) {
       s.elapsed = Math.floor(clock / 1000);
+      if (s.history.length >= 1800) s.history.shift();
       s.history.push(s.requests - last);
       last = s.requests;
       const sorted = times.slice(-500).sort((a, b) => a - b);
       s.p95 = Math.round(sorted[Math.ceil(sorted.length * 0.95) - 1] || 0);
     }
-    if (clock >= c.minutes * 60000 || s.stop) ended = true;
+    if (clock >= duration(c) * 1000 || s.stop) ended = true;
   }, 50);
   try {
     if (real) {
@@ -255,27 +309,32 @@ export async function simulate(s, c, env, guard, request = fetch) {
       const menu = await api("/places/" + place + "/menu");
       if (!menu.some((m) => m.id === item && m.is_available))
         throw Error("Блюдо недоступно на тестовой точке");
-      if (
-        !env.COOK_USER ||
-        !env.COOK_PASSWORD ||
-        (c.managers && (!env.MANAGER_USER || !env.MANAGER_PASSWORD))
-      )
-        throw Error("Заполните учётные данные сотрудников в .env");
-      const cook = await staff("COOK"),
-        boss = c.managers ? await staff("MANAGER") : null;
+      async function team(role, rows) {
+        const tokens = [];
+        for (const row of rows?.length ? rows : [undefined])
+          tokens.push(await staff(role, row));
+        return tokens;
+      }
+      const cooks =
+        c.clients && c.orders ? await team("COOK", accounts.cooks) : [];
+      const bosses = c.managers ? await team("MANAGER", accounts.managers) : [];
+      if (ended || s.stop) throw stop;
       await guard("save", run);
       registered = true;
-      for (let i = 0; i < c.cooks; i++) launch(() => kitchen(cook));
-      for (let i = 0; i < c.managers; i++) launch(() => manager(boss));
+      for (let i = 0; cooks.length && i < c.cooks; i++)
+        launch(() => kitchen(cooks[i % cooks.length]));
+      for (let i = 0; i < c.managers; i++)
+        launch(() => manager(bosses[i % bosses.length]));
+      for (const row of accounts.readers ?? []) launch(() => reader(row));
       launch(async () => {
         for (let i = 0; i < c.clients; i++) {
-          launch(customer);
-          await delay(2);
+          launch(() => customer(accounts.clients?.[i]));
+          if (c.ramp) await delay(c.ramp);
         }
       });
     }
     s.phase = "running";
-    for (let i = 0; i < Math.min(4, c.clients); i++) launch(browse);
+    for (let i = 0; i < c.streams; i++) launch(browse);
     while (!ended) await sleep(100);
   } catch (e) {
     if (e !== stop) s.message = e.message;
@@ -284,11 +343,11 @@ export async function simulate(s, c, env, guard, request = fetch) {
     clearInterval(timer);
     s.phase = "cleaning";
     await Promise.all(workers);
-    for (const logout of sessions)
+    for (const { cookie: logout, path } of sessions.filter((s) => s.cookie))
       try {
-        await api("/business/auth/logout", { logout, method: "POST" });
+        await api(path + "/logout", { logout, method: "POST" });
       } catch {
-        s.message += " Ошибка выхода сотрудника.";
+        s.message += " Ошибка выхода из аккаунта.";
       }
     if (registered) await guard("clean", run);
     s.paused = false;

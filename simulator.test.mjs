@@ -139,3 +139,120 @@ test("failed registration still triggers cleanup", async () => {
   assert.deepEqual(actions, ["check", "save", "clean"]);
   assert.equal(s.phase, "error");
 });
+
+import { parseRun, duration } from "./settings.mjs";
+import { incidents } from "./incidents.mjs";
+test("catalog and duration", () => {
+  assert.equal(new Set(incidents.map(([id]) => id)).size, 23);
+  for (const [, , , action] of incidents)
+    if (typeof action === "object") assert(valid({ ...config, ...action }));
+  assert.equal(duration({ ...config, minutes: 120, seconds: 7 }), 7207);
+  assert(!valid({ ...config, minutes: 0, seconds: 0 }));
+  assert(!valid({ ...config, seconds: 60 }));
+  assert(!valid({ ...config, write: false, streams: 0 }));
+});
+test("private credentials are separated from public configuration", () => {
+  const person = { login: "+70001234567", password: "secret123" };
+  const input = {
+    ...config,
+    accounts: { clients: [person] },
+    extra: "secret123",
+  };
+  assert(!JSON.stringify(parseRun(input).config).includes("secret123"));
+  assert.throws(() =>
+    parseRun({ ...input, accounts: { clients: [person], readers: [person] } }),
+  );
+  assert.throws(() =>
+    parseRun({
+      ...input,
+      accounts: { clients: [{ ...person, login: "+79991234567" }] },
+    }),
+  );
+  assert.deepEqual(parseRun({ ...input, write: false }).accounts.clients, []);
+});
+test("background alone stops after one second", async () => {
+  const s = initial();
+  await simulate(
+    s,
+    { ...config, write: false, minutes: 0, seconds: 1, streams: 1 },
+    env,
+    () => assert.fail(),
+    async () => Response.json([]),
+  );
+  assert.equal(s.elapsed, 1);
+  assert(s.background > 0);
+  assert.equal(s.requests, s.background);
+});
+test("named roles, technical cancellation, refresh and logout without background", async () => {
+  const s = initial(),
+    events = [];
+  const row = (login) => ({ login, password: "somefixture" });
+  const accounts = {
+    clients: [row("+70000000001")],
+    readers: [row("+70000000002")],
+    cooks: [row("chef")],
+    managers: [row("boss")],
+  };
+  await simulate(
+    s,
+    {
+      ...config,
+      streams: 0,
+      minutes: 0,
+      seconds: 6,
+      cancel: 100,
+      reason: "TECHNICAL_FAILURE",
+    },
+    env,
+    async () => {},
+    async (url, opt) => {
+      const path = new URL(url).pathname,
+        body = JSON.parse(opt.body || "{}");
+      if (path.endsWith("/places/3"))
+        return Response.json({ id: 3, name: "[SIM] Test", status: "OPEN" });
+      if (path.endsWith("/menu"))
+        return Response.json([{ id: 2, is_available: true }]);
+      if (path.endsWith("/login"))
+        return Response.json(
+          { access_token: body.username || body.phone, expires_in: 61 },
+          { headers: { "set-cookie": "sid=" + (body.username || body.phone) } },
+        );
+      if (path.endsWith("/me"))
+        return Response.json({
+          place_id: 3,
+          role:
+            opt.headers.Authorization === "Bearer chef" ? "COOK" : "MANAGER",
+        });
+      if (path.endsWith("/refresh")) {
+        events.push(opt.headers.Cookie);
+        return Response.json(
+          { access_token: "new" },
+          { headers: { "set-cookie": "sid=rotated" } },
+        );
+      }
+      if (path.endsWith("/logout")) events.push("logout " + opt.headers.Cookie);
+      if (path.endsWith("/register")) events.push(body.phone);
+      if (path.endsWith("/cart") || path.endsWith("/kitchen/orders"))
+        events.push(opt.headers.Authorization);
+      if (path === "/api/v1/orders")
+        return Response.json({ order_id: 12, place_id: 3 });
+      if (path.endsWith("/status")) {
+        events.push(body.cancellation_reason);
+        s.stop = true;
+      }
+      return Response.json([]);
+    },
+    accounts,
+  );
+  assert.equal(s.phase, "finished");
+  assert.equal(s.background, undefined);
+  for (const value of [
+    "sid=chef",
+    "Bearer boss",
+    "Bearer +70000000002",
+    "+70000000001",
+    "TECHNICAL_FAILURE",
+    "logout sid=rotated",
+  ])
+    assert(events.includes(value), value);
+});

@@ -3,13 +3,17 @@ import { readFileSync, writeFileSync, unlinkSync, existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { initial, simulate } from "./engine.mjs";
-import { valid } from "./settings.mjs";
+import { vault, accountFile } from "./vault.mjs";
+import { parseRun } from "./settings.mjs";
 if (existsSync(".env")) process.loadEnvFile(".env");
 const env = process.env,
   host = "127.0.0.1:8090";
 const pending = ".pending.json";
 const target = env.BASE_URL || "";
 const identity = [target, env.SSH_ALIAS, env.PLACE_ID, env.ITEM_ID].join("|");
+const accountsStore = vault(
+  accountFile(JSON.stringify([target, env.PLACE_ID])),
+);
 let state = initial(),
   busy = false;
 async function guard(action, run) {
@@ -76,16 +80,46 @@ createServer(async (req, res) => {
       req.headers["content-type"] === "application/json"
     ) {
       let body = "";
+      req.setEncoding("utf8");
       for await (const chunk of req) {
         body += chunk;
-        if (body.length > 4096) throw Error("Слишком большой запрос");
+        if (body.length > 65536) throw Error("Слишком большой запрос");
       }
-      const config = JSON.parse(body);
-      if (req.url === "/start" && !busy && !existsSync(pending)) {
-        if (!valid(config) || !/^https:\/\/[a-z\d.-]+(:\d+)?$/i.test(target))
+      let input;
+      try {
+        input = JSON.parse(body);
+      } catch {
+        throw Error("Некорректный запрос");
+      }
+      if (
+        ["/accounts/read", "/accounts/save", "/accounts/delete"].includes(
+          req.url,
+        )
+      ) {
+        const action = req.url.split("/").pop();
+        return res.end(
+          JSON.stringify(await accountsStore(action, input.accounts)),
+        );
+      }
+      if (
+        ["/start", "/run"].includes(req.url) &&
+        !busy &&
+        !existsSync(pending)
+      ) {
+        if (
+          input.write &&
+          Object.values(input.accounts ?? {})
+            .flat()
+            .some((row) => row?.saved)
+        ) {
+          input.accounts = await accountsStore("run", input.accounts);
+          if (busy || existsSync(pending)) throw Error("Операция недоступна");
+        }
+        const { config, accounts } = parseRun(input);
+        if (!/^https:\/\/[a-z\d.-]+(:\d+)?$/i.test(target))
           throw Error("Заполните BASE_URL в .env и проверьте настройки");
         state = { ...initial(), phase: "checking", config };
-        start(() => simulate(state, config, env, guard));
+        start(() => simulate(state, config, env, guard, fetch, accounts));
       } else if (req.url === "/clean" && !busy && existsSync(pending)) {
         const saved = JSON.parse(readFileSync(pending));
         if (saved.identity !== identity)
