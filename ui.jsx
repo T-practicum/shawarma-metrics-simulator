@@ -13,8 +13,12 @@ import {
   Orbit,
   RotateCcw,
 } from "lucide-react";
-import { GlassCard } from "./glass/glass-card";
+import { GlassButton } from "./glass/glass-button";
+import { GlassTabs } from "./glass/glass-tabs";
+import { Switch } from "./glass/controls/Switch";
+import { RangeSlider } from "./glass/controls/RangeSlider";
 import { defaults, groups, rate } from "./settings.mjs";
+const accents = ["#3266ee", "#8050db", "#e76a21", "#009881"];
 const icons = [SlidersHorizontal, Users, ChefHat, BriefcaseBusiness];
 const labels = {
   idle: "Ожидание",
@@ -48,12 +52,6 @@ function Chart({ c, s }) {
         role="img"
         aria-label="График запросов в секунду"
       >
-        <defs>
-          <linearGradient id="wash" x1="0" x2="0" y1="0" y2="1">
-            <stop stopColor="#497aff" stopOpacity=".32" />
-            <stop offset="1" stopColor="#497aff" stopOpacity=".01" />
-          </linearGradient>
-        </defs>
         {[0, 0.25, 0.5, 0.75, 1].map((n) => (
           <g key={n}>
             <text x="0" y={y(max * n) + 4}>
@@ -61,24 +59,25 @@ function Chart({ c, s }) {
             </text>
             <path
               d={"M35 " + y(max * n) + "h600"}
-              stroke="#bfcede"
+              stroke="#cfdaee"
               strokeDasharray="3 4"
             />
           </g>
         ))}
         <g transform="translate(35)">
-          <polygon points={"0,152 " + points + " 600,152"} fill="url(#wash)" />
+          <polygon points={"0,152 " + points + " 600,152"} fill="#e1eaff" />
           <polyline
             points={points}
             fill="none"
-            stroke="#3668ef"
+            stroke="#3266ee"
             strokeWidth="2.6"
             strokeLinejoin="round"
           />
           <polyline
             points={actual}
+            strokeDasharray="6 3"
             fill="none"
-            stroke="#028477"
+            stroke="#008875"
             strokeWidth="3"
             strokeLinejoin="round"
           />
@@ -92,16 +91,105 @@ function Chart({ c, s }) {
     </div>
   );
 }
+const profiles = [
+  { value: "wave", label: "Волны" },
+  { value: "flat", label: "Ровно" },
+  { value: "peak", label: "Пик" },
+];
+function RoleSettings({ index, config, busy, apply }) {
+  const [title, fields] = groups[index];
+  const Icon = icons[index];
+  function reset() {
+    const keys = fields.map(([key]) => key);
+    if (index === 0) keys.push("profile", "write");
+    apply(Object.fromEntries(keys.map((key) => [key, preset[key]])));
+  }
+  return (
+    <div
+      className="column"
+      style={{ "--accent": accents[index] }}
+      role="group"
+      aria-label={title}
+    >
+      <div className="role">
+        <Icon size={20} />
+        <h3>{title}</h3>
+        <button
+          className="restore"
+          type="button"
+          disabled={busy}
+          onClick={reset}
+          title={"Сбросить: " + title}
+          aria-label={"Сбросить: " + title}
+        >
+          <RotateCcw size={15} />
+        </button>
+      </div>
+      <div inert={busy || undefined} className="controls">
+        {fields.map(([key, label, min, max, , unit]) => (
+          <div key={key} className="field">
+            <RangeSlider
+              size="sm"
+              theme="light"
+              color={accents[index]}
+              startIcon="none"
+              endIcon="none"
+              label={label + ", " + unit}
+              min={min}
+              max={max}
+              step={1}
+              value={config[key]}
+              onChange={(v) => apply({ [key]: v })}
+            />
+          </div>
+        ))}
+        {!index && (
+          <>
+            <GlassTabs
+              className="w-full"
+              size="sm"
+              aria-label="Профиль нагрузки"
+              options={profiles}
+              value={config.profile}
+              onValueChange={(profile) => apply({ profile })}
+            />
+            <div className="mode">
+              <Switch
+                theme="light"
+                color={accents[0]}
+                label="Реальные заказы"
+                description={
+                  config.write
+                    ? "Запись и очистка на точке [SIM]"
+                    : "Только чтение сайта и API"
+                }
+                checked={config.write}
+                onChange={(write) => apply({ write })}
+              />
+            </div>
+          </>
+        )}
+
+        {index === 3 && (
+          <p className="note">
+            {config.managers === 0
+              ? "Наблюдение отключено."
+              : "Менеджеры проверяют очередь заказов на тестовой точке."}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
 function App() {
   const [cfg, set] = useState(preset),
     [s, status] = useState({}),
-    [tab, select] = useState(0),
     [err, error] = useState(""),
     [sending, send] = useState(false);
   const busy = s.busy || sending;
   const c = s.busy ? s.config || cfg : cfg;
   const change = (obj) => {
-    set({ ...cfg, ...obj });
+    set((prev) => ({ ...prev, ...obj }));
     if (!s.busy) selectHistory(false);
   };
   const [history, selectHistory] = useState(true);
@@ -158,114 +246,25 @@ function App() {
       </header>
       <div className="headline">
         <h1>Симуляция нагрузки</h1>
-        <span className={"state " + s.phase}>
+        <span className={"state " + (s.paused && s.busy ? "paused" : s.phase)}>
           <i />
           {s.paused && s.busy ? "Пауза" : labels[s.phase] || "Подключение"}
         </span>
       </div>
       <div className="layout">
-        <GlassCard tint={0.78} className="panel settings">
-          <div className="row">
-            <h2>Параметры</h2>
-            <button
-              disabled={busy}
-              className="reset"
-              onClick={() => {
-                change(preset);
-                select(0);
-              }}
-            >
-              <RotateCcw size={14} />
-              Сбросить
-            </button>
-          </div>
-          <fieldset disabled={busy}>
-            <div className="profiles">
-              {[
-                ["wave", "Волны", "M1 14Q6 1 11 10T21 6"],
-                ["flat", "Ровно", "M1 10H21"],
-                ["peak", "Пик", "M1 15H7V4H15V15H21"],
-              ].map(([key, title, d]) => (
-                <button
-                  key={key}
-                  aria-pressed={c.profile === key}
-                  onClick={() => change({ profile: key })}
-                >
-                  <svg width="22" height="20">
-                    <path
-                      d={d}
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                    />
-                  </svg>
-                  {title}
-                </button>
-              ))}
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={c.write}
-                onChange={(e) => change({ write: e.target.checked })}
-              />
-              <span>
-                Реальные заказы
-                <small>
-                  {c.write
-                    ? "Регистрация и очистка на точке [SIM]"
-                    : "Только GET к сайту и API"}
-                </small>
-              </span>
-            </label>
-          </fieldset>
-          <nav>
-            {groups.map(([name], i) => {
-              const Icon = icons[i];
-              return (
-                <button
-                  key={i}
-                  aria-pressed={tab === i}
-                  onClick={() => select(i)}
-                >
-                  <Icon size={20} />
-                  {i ? name : "Общие"}
-                </button>
-              );
-            })}
-          </nav>
-          <fieldset disabled={busy}>
-            {groups[tab][1].map(([key, label, min, max, , unit]) => (
-              <label className="slider" key={key}>
-                <span>
-                  {label}
-                  <b>
-                    {c[key]} {unit}
-                  </b>
-                </span>
-                <input
-                  aria-label={label}
-                  type="range"
-                  min={min}
-                  max={max}
-                  value={c[key]}
-                  onChange={(e) => change({ [key]: +e.target.value })}
-                  style={{
-                    "--pct": ((c[key] - min) * 100) / (max - min) + "%",
-                  }}
-                />
-              </label>
-            ))}
-          </fieldset>
-          {tab > 0 && !c.write && (
-            <small>
-              {tab === 1 ? "Для регистрации и оформления" : "Для участия роли"}{" "}
-              включите реальные заказы.
-            </small>
-          )}
-        </GlassCard>
+        <div className="panel settings">
+          {groups.map(([name], index) => (
+            <RoleSettings
+              key={name}
+              index={index}
+              config={c}
+              busy={busy}
+              apply={change}
+            />
+          ))}
+        </div>
         <section>
-          <GlassCard tint={0.8} className="panel telemetry">
+          <div className="panel telemetry">
             <div className="row">
               <h2>
                 Нагрузка <small>RPS</small>
@@ -291,8 +290,8 @@ function App() {
                 </div>
               ))}
             </div>
-          </GlassCard>
-          <GlassCard tint={0.8} className="panel run">
+          </div>
+          <div className="panel run">
             <div className="row">
               <h2>
                 <Timer size={20} />
@@ -302,14 +301,26 @@ function App() {
               <small>{(result.history || []).at(-1) || 0} RPS</small>
             </div>
             <progress value={result.elapsed || 0} max={report.minutes * 60} />
+            <small className="scope">
+              {report.write
+                ? "Клиенты и персонал работают на точке [SIM]."
+                : "Для оформления заказов и работы персонала включите «Реальные заказы» в общих параметрах."}
+            </small>
             <div className="actions">
               {pending ? (
-                <button className="primary" onClick={() => command("clean")}>
+                <GlassButton
+                  size="lg"
+                  material="tinted"
+                  className="bg-[#2459df] text-white flex-1"
+                  onClick={() => command("clean")}
+                >
                   Повторить очистку
-                </button>
+                </GlassButton>
               ) : (
-                <button
-                  className="primary"
+                <GlassButton
+                  size="lg"
+                  material="tinted"
+                  className="bg-[#2459df] text-white flex-1"
                   disabled={
                     sending || !s.phase || (s.busy && s.phase !== "running")
                   }
@@ -335,15 +346,18 @@ function App() {
                     <Play size={17} />
                   )}{" "}
                   {s.busy ? (s.paused ? "Продолжить" : "Пауза") : "Запустить"}
-                </button>
+                </GlassButton>
               )}
-              <button
+              <GlassButton
+                size="lg"
+                material="tinted"
+                className="bg-rose-100 text-rose-900 flex-1"
                 disabled={!s.busy || s.phase === "cleaning"}
                 onClick={() => command("stop")}
               >
                 <Square size={15} />
                 Остановить
-              </button>
+              </GlassButton>
             </div>
             <small role="status">
               {err ||
@@ -358,7 +372,7 @@ function App() {
                         ? "После остановки сервер очистит тестовые записи."
                         : "В этом режиме данные не изменяются.")}
             </small>
-          </GlassCard>
+          </div>
         </section>
       </div>
       <footer>
